@@ -1,0 +1,28 @@
+auth:
+  username: "default"
+  password: "clickhouse123"
+
+shards: 1
+replicaCount: 1
+
+service:
+  type: NodePort
+  ports:
+    http: 8123
+  nodePorts:
+    http: 30123
+
+persistence:
+  enabled: true
+  size: 1Gi
+
+initdbScripts:
+  init-db.sql: |
+    CREATE DATABASE IF NOT EXISTS analytics;
+    CREATE TABLE IF NOT EXISTS analytics.events (
+      event_date Date,
+      event_type String,
+      user_id UInt64,
+      event_data String
+    ) ENGINE = MergeTree()
+    ORDER BY (event_date, event_type);

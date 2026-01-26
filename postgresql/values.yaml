@@ -1,0 +1,20 @@
+auth:
+  postgresPassword: "postgres123"
+  username: "airflow"
+  password: "airflow123"
+  database: "airflow"
+
+# Vault admin user for dynamic credentials
+initdbScripts:
+  init-vault-user.sql: |
+    CREATE USER vault_admin WITH SUPERUSER PASSWORD 'vault_admin_password';
+    GRANT ALL PRIVILEGES ON DATABASE airflow TO vault_admin;
+
+primary:
+  service:
+    type: NodePort
+    nodePorts:
+      postgresql: 30432
+  persistence:
+    enabled: true
+    size: 1Gi

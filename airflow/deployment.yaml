@@ -1,0 +1,236 @@
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: airflow
+  namespace: airflow
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-dags-pvc
+  namespace: airflow
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: airflow-logs-pvc
+  namespace: airflow
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 1Gi
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-config
+  namespace: airflow
+data:
+  airflow.cfg: |
+    [core]
+    dags_folder = /opt/airflow/dags
+    executor = LocalExecutor
+    load_examples = False
+
+    [database]
+    sql_alchemy_conn = postgresql+psycopg2://postgres:postgres123@postgresql.databases.svc.cluster.local:5432/airflow
+
+    [webserver]
+    web_server_port = 8080
+    rbac = True
+
+    [secrets]
+    backend = airflow.providers.hashicorp.secrets.vault.VaultBackend
+    backend_kwargs = {"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "http://vault.vault.svc.cluster.local:8200", "token": "root"}
+
+    [logging]
+    base_log_folder = /opt/airflow/logs
+
+    [scheduler]
+    dag_dir_list_interval = 30
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-webserver
+  namespace: airflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow
+      component: webserver
+  template:
+    metadata:
+      labels:
+        app: airflow
+        component: webserver
+    spec:
+      serviceAccountName: airflow
+      initContainers:
+        - name: wait-for-db
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z postgresql.databases.svc.cluster.local 5432; do echo waiting for postgresql; sleep 2; done;']
+        - name: init-db
+          image: apache/airflow:2.8.1-python3.11
+          command: ['airflow', 'db', 'migrate']
+          envFrom:
+            - configMapRef:
+                name: airflow-env
+          volumeMounts:
+            - name: airflow-config
+              mountPath: /opt/airflow/airflow.cfg
+              subPath: airflow.cfg
+        - name: create-user
+          image: apache/airflow:2.8.1-python3.11
+          command:
+            - 'bash'
+            - '-c'
+            - |
+              airflow users create \
+                --username admin \
+                --password admin123 \
+                --firstname Admin \
+                --lastname User \
+                --role Admin \
+                --email admin@example.com || true
+          envFrom:
+            - configMapRef:
+                name: airflow-env
+          volumeMounts:
+            - name: airflow-config
+              mountPath: /opt/airflow/airflow.cfg
+              subPath: airflow.cfg
+      containers:
+        - name: webserver
+          image: apache/airflow:2.8.1-python3.11
+          command: ['airflow', 'webserver']
+          ports:
+            - containerPort: 8080
+          envFrom:
+            - configMapRef:
+                name: airflow-env
+          volumeMounts:
+            - name: airflow-config
+              mountPath: /opt/airflow/airflow.cfg
+              subPath: airflow.cfg
+            - name: dags
+              mountPath: /opt/airflow/dags
+            - name: logs
+              mountPath: /opt/airflow/logs
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            initialDelaySeconds: 30
+            periodSeconds: 10
+      volumes:
+        - name: airflow-config
+          configMap:
+            name: airflow-config
+        - name: dags
+          persistentVolumeClaim:
+            claimName: airflow-dags-pvc
+        - name: logs
+          persistentVolumeClaim:
+            claimName: airflow-logs-pvc
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: airflow-scheduler
+  namespace: airflow
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: airflow
+      component: scheduler
+  template:
+    metadata:
+      labels:
+        app: airflow
+        component: scheduler
+    spec:
+      serviceAccountName: airflow
+      initContainers:
+        - name: wait-for-webserver
+          image: busybox:1.36
+          command: ['sh', '-c', 'until nc -z airflow-webserver 8080; do echo waiting for webserver; sleep 2; done;']
+      containers:
+        - name: scheduler
+          image: apache/airflow:2.8.1-python3.11
+          command: ['airflow', 'scheduler']
+          envFrom:
+            - configMapRef:
+                name: airflow-env
+          volumeMounts:
+            - name: airflow-config
+              mountPath: /opt/airflow/airflow.cfg
+              subPath: airflow.cfg
+            - name: dags
+              mountPath: /opt/airflow/dags
+            - name: logs
+              mountPath: /opt/airflow/logs
+          resources:
+            requests:
+              memory: "512Mi"
+              cpu: "250m"
+            limits:
+              memory: "1Gi"
+              cpu: "1000m"
+      volumes:
+        - name: airflow-config
+          configMap:
+            name: airflow-config
+        - name: dags
+          persistentVolumeClaim:
+            claimName: airflow-dags-pvc
+        - name: logs
+          persistentVolumeClaim:
+            claimName: airflow-logs-pvc
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: airflow-env
+  namespace: airflow
+data:
+  AIRFLOW_HOME: "/opt/airflow"
+  AIRFLOW__CORE__LOAD_EXAMPLES: "False"
+  AIRFLOW__CORE__EXECUTOR: "LocalExecutor"
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://postgres:postgres123@postgresql.databases.svc.cluster.local:5432/airflow"
+  AIRFLOW__SECRETS__BACKEND: "airflow.providers.hashicorp.secrets.vault.VaultBackend"
+  AIRFLOW__SECRETS__BACKEND_KWARGS: '{"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "http://vault.vault.svc.cluster.local:8200", "token": "root"}'
+  _PIP_ADDITIONAL_REQUIREMENTS: "apache-airflow-providers-hashicorp apache-airflow-providers-postgres psycopg2-binary clickhouse-connect"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: airflow-webserver
+  namespace: airflow
+spec:
+  type: NodePort
+  ports:
+    - port: 8080
+      targetPort: 8080
+      nodePort: 30080
+  selector:
+    app: airflow
+    component: webserver

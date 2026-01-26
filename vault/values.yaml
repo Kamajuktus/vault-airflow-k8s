@@ -1,0 +1,19 @@
+global:
+  enabled: true
+
+server:
+  dev:
+    enabled: true
+    devRootToken: "root"
+
+  service:
+    type: NodePort
+    nodePort: 30200
+
+  dataStorage:
+    enabled: false
+
+ui:
+  enabled: true
+  serviceType: NodePort
+  serviceNodePort: 30200
