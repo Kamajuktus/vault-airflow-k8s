@@ -84,64 +84,35 @@ make all
 
 ### Windows
 
-#### Вариант 1: WSL2 (рекомендуется)
-
-```powershell
-# 1. Включить WSL2 (PowerShell от админа)
-wsl --install
-
-# 2. Перезагрузить компьютер
-
-# 3. Установить Docker Desktop
-# Скачать: https://www.docker.com/products/docker-desktop/
-# В настройках включить "Use WSL 2 based engine"
-
-# 4. Открыть Ubuntu в WSL и выполнить:
-```
-
-```bash
-# В WSL Ubuntu терминале:
-
-# Установить kubectl
-curl -LO "https://dl.k8s.io/release/$(curl -L -s https://dl.k8s.io/release/stable.txt)/bin/linux/amd64/kubectl"
-chmod +x kubectl
-sudo mv kubectl /usr/local/bin/
-
-# Установить Kind
-curl -Lo ./kind https://kind.sigs.k8s.io/dl/v0.20.0/kind-linux-amd64
-chmod +x ./kind
-sudo mv ./kind /usr/local/bin/
-
-# Установить Helm
-curl https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3 | bash
-
-# Клонировать и запустить
-git clone https://github.com/barbarisdushes/vault-airflow-k8s.git
-cd vault-airflow-k8s
-make all
-```
-
-#### Вариант 2: Native Windows (без WSL)
-
 ```powershell
 # 1. Установить Docker Desktop
 # Скачать: https://www.docker.com/products/docker-desktop/
 
-# 2. Установить Chocolatey (PowerShell от админа)
+# 2. Установить Chocolatey (PowerShell от имени администратора)
 Set-ExecutionPolicy Bypass -Scope Process -Force
 [System.Net.ServicePointManager]::SecurityProtocol = [System.Net.ServicePointManager]::SecurityProtocol -bor 3072
 iex ((New-Object System.Net.WebClient).DownloadString('https://community.chocolatey.org/install.ps1'))
 
 # 3. Установить инструменты
-choco install kind kubectl kubernetes-helm git make -y
+choco install kind kubectl kubernetes-helm git -y
 
 # 4. Перезапустить PowerShell и выполнить:
 git clone https://github.com/barbarisdushes/vault-airflow-k8s.git
 cd vault-airflow-k8s
-make all
+
+# 5. Запустить установку (нативный PowerShell скрипт)
+.\setup.ps1 all
 ```
 
-> **Примечание для Windows:** Если `make` не работает, используйте Git Bash или выполняйте команды из Makefile вручную.
+#### Команды Windows (PowerShell)
+
+```powershell
+.\setup.ps1 all         # Развернуть всё
+.\setup.ps1 status      # Проверить статус
+.\setup.ps1 test-vault  # Тест Vault кредов
+.\setup.ps1 clean       # Удалить кластер
+.\setup.ps1 help        # Показать справку
+```
 
 ---
 
@@ -230,7 +201,8 @@ vault-airflow-k8s/
 │   └── dags/
 │       ├── test_postgres_dag.py
 │       └── test_clickhouse_dag.py
-├── Makefile                   # Автоматизация
+├── Makefile                   # Автоматизация (Linux/macOS)
+├── setup.ps1                  # Автоматизация (Windows PowerShell)
 └── README.md
 ```
 
@@ -252,6 +224,3 @@ kubectl logs <pod-name> -n <namespace>
 
 ### Windows: make не найден
 Используйте Git Bash вместо PowerShell, или установите make через `choco install make`.
-
-### WSL: Docker не работает
-Убедитесь что Docker Desktop запущен и в настройках включена интеграция с WSL.
