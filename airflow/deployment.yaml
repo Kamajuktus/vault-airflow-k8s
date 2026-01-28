@@ -50,7 +50,7 @@ data:
 
     [secrets]
     backend = airflow.providers.hashicorp.secrets.vault.VaultBackend
-    backend_kwargs = {"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "http://vault.vault.svc.cluster.local:8200", "token": "root"}
+    backend_kwargs = {"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "https://vault.vault.svc.cluster.local:8200", "token": "root"}
 
     [logging]
     base_log_folder = /opt/airflow/logs
@@ -217,7 +217,7 @@ data:
   AIRFLOW__CORE__EXECUTOR: "LocalExecutor"
   AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: "postgresql+psycopg2://postgres:postgres123@postgresql.databases.svc.cluster.local:5432/airflow"
   AIRFLOW__SECRETS__BACKEND: "airflow.providers.hashicorp.secrets.vault.VaultBackend"
-  AIRFLOW__SECRETS__BACKEND_KWARGS: '{"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "http://vault.vault.svc.cluster.local:8200", "token": "root"}'
+  AIRFLOW__SECRETS__BACKEND_KWARGS: '{"connections_path": "airflow/connections", "variables_path": "airflow/variables", "mount_point": "kv", "url": "https://vault.vault.svc.cluster.local:8200", "token": "root"}'
   _PIP_ADDITIONAL_REQUIREMENTS: "apache-airflow-providers-hashicorp apache-airflow-providers-postgres psycopg2-binary clickhouse-connect"
 ---
 apiVersion: v1

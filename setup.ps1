@@ -40,7 +40,10 @@ function Test-Prerequisites {
     }
 
     # Check Docker is running
-    $dockerRunning = docker info 2>&1
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    docker info 2>$null | Out-Null
+    $ErrorActionPreference = $prev
     if ($LASTEXITCODE -ne 0) {
         Write-Host "Docker is not running. Please start Docker Desktop." -ForegroundColor Red
         exit 1
@@ -51,6 +54,24 @@ function Test-Prerequisites {
 
 function New-Cluster {
     Write-Step "Creating Kind cluster"
+    
+    # Check if cluster already exists
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $existing = kind get clusters 2>$null | Select-String "vault-airflow"
+    
+    if ($existing) {
+        Write-Host "Cluster 'vault-airflow' already exists" -ForegroundColor Yellow
+        Write-Host "Deleting old cluster..." -ForegroundColor Yellow
+        
+        # Delete existing cluster
+        kind delete cluster --name vault-airflow 2>$null | Out-Null
+        Start-Sleep -Seconds 5
+    }
+    
+    $ErrorActionPreference = $prev
+    
+    Write-Host "Creating new cluster..." -ForegroundColor Yellow
     kind create cluster --config kind/cluster-config.yaml
     kubectl cluster-info
 }
@@ -62,28 +83,128 @@ function New-Namespaces {
     kubectl create namespace databases --dry-run=client -o yaml | kubectl apply -f -
 }
 
+function Generate-VaultTLSCertificates {
+    Write-Step "Generating Vault TLS Certificates"
+    
+    # Get absolute paths from current location
+    $certDir = (Get-Location).Path + "\vault\certs"
+    $certScript = (Get-Location).Path + "\vault\scripts\generate-tls-certs.ps1"
+    
+    if (-not (Test-Path $certScript)) {
+        Write-Host "Error: Certificate generation script not found at $certScript" -ForegroundColor Red
+        exit 1
+    }
+    
+    # Run the certificate generation script with the cert directory
+    & $certScript -CertDir $certDir
+    
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "Warning: Certificate generation failed. Continuing with existing certificates if available..." -ForegroundColor Yellow
+    }
+}
+
+function Create-VaultTLSSecret {
+    Write-Step "Creating Vault TLS Secret in Kubernetes"
+    
+    $certDir = (Get-Location).Path + "\vault\certs"
+    $certPath = $certDir + "\vault.crt"
+    $keyPath = $certDir + "\vault.key"
+    $pfxPath = $certDir + "\vault-tls.pfx"
+    
+    # Check which format exists
+    $hasCertAndKey = (Test-Path $certPath) -and (Test-Path $keyPath)
+    $hasPfx = Test-Path $pfxPath
+    
+    if (-not ($hasCertAndKey -or $hasPfx)) {
+        Write-Host "Error: Certificate files not found at $certDir/" -ForegroundColor Red
+        Write-Host "Ensure certificates have been generated before deploying Vault" -ForegroundColor Red
+        exit 1
+    }
+    
+    # Delete existing secret if it exists
+    kubectl delete secret vault-tls -n vault --ignore-not-found=true 2>$null
+    
+    if ($hasCertAndKey) {
+        Write-Host "Using PEM format certificates..." -ForegroundColor Yellow
+        # Create the TLS secret from the certificate and key
+        kubectl create secret tls vault-tls `
+            --cert=$certPath `
+            --key=$keyPath `
+            -n vault
+    } else {
+        Write-Host "Using PFX format certificate..." -ForegroundColor Yellow
+        # For PFX, we need to create a generic secret and update the deployment
+        $pfxBytes = [System.IO.File]::ReadAllBytes($pfxPath)
+        $pfxBase64 = [System.Convert]::ToBase64String($pfxBytes)
+        
+        # Create secret with PFX data
+        $secretYaml = @"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: vault-tls
+  namespace: vault
+type: Opaque
+data:
+  tls.pfx: $pfxBase64
+"@
+        
+        $secretYaml | kubectl apply -f -
+    }
+    
+    Write-Host "Vault TLS secret created successfully" -ForegroundColor Green
+}
+
 function Install-Databases {
     Write-Step "Deploying PostgreSQL"
     kubectl apply -f postgresql/deployment.yaml
 
-    Write-Step "Deploying ClickHouse"
-    kubectl apply -f clickhouse/deployment.yaml
-
-    Write-Host "Waiting for databases to be ready..."
-    kubectl wait --for=condition=ready pod -l app=postgresql -n databases --timeout=180s
-    kubectl wait --for=condition=ready pod -l app=clickhouse -n databases --timeout=300s
+    Write-Host "Waiting for PostgreSQL pod to start..."
+    Start-Sleep -Seconds 10
+    
+    Write-Host "Waiting for PostgreSQL to be ready..."
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    kubectl wait --for=condition=ready pod -l app=postgresql -n databases --timeout=180s 2>$null
+    $ErrorActionPreference = $prev
+    
+    Start-Sleep -Seconds 5
 }
 
 function Install-Vault {
     Write-Step "Deploying Vault"
     kubectl apply -f vault/deployment.yaml
-    kubectl wait --for=condition=ready pod -l app=vault -n vault --timeout=120s
+    
+    Write-Host "Waiting for Vault pod to start..."
+    Start-Sleep -Seconds 15
+    
+    Write-Host "Waiting for Vault to be ready..."
+    $prev = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    kubectl wait --for=condition=ready pod -l app=vault -n vault --timeout=180s 2>$null
+    $ErrorActionPreference = $prev
+    
+    # Check if pod exists and show status for debugging if needed
+    $vaultPod = kubectl get pods -n vault -l app=vault -o jsonpath='{.items[0].metadata.name}' 2>$null
+    if ($vaultPod) {
+        Write-Host "Vault pod: $vaultPod" -ForegroundColor Yellow
+        Write-Host "Checking pod status..." -ForegroundColor Yellow
+        kubectl describe pod $vaultPod -n vault | Select-String -Pattern "Conditions:" -Context 0,10
+    }
+    
+    Start-Sleep -Seconds 5
 }
 
 function Initialize-Vault {
     Write-Step "Configuring Vault"
 
-    $vaultPod = kubectl get pods -n vault -l app=vault -o jsonpath='{.items[0].metadata.name}'
+    $vaultPod = kubectl get pods -n vault -l app=vault -o jsonpath='{.items[0].metadata.name}' 2>$null
+    
+    if (-not $vaultPod) {
+        Write-Host "Vault pod not found. Waiting longer..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 10
+        $vaultPod = kubectl get pods -n vault -l app=vault -o jsonpath='{.items[0].metadata.name}'
+    }
 
     # Enable secrets engines
     kubectl exec -n vault $vaultPod -- vault secrets enable -path=kv kv-v2 2>$null
@@ -104,13 +225,13 @@ function Initialize-Vault {
         default_ttl="1h" `
         max_ttl="24h"
 
-    # Store ClickHouse credentials
-    kubectl exec -n vault $vaultPod -- vault kv put kv/clickhouse `
-        host="clickhouse.databases.svc.cluster.local" `
-        port="8123" `
-        user="default" `
-        password="clickhouse123" `
-        database="analytics"
+    # Store PostgreSQL credentials
+    kubectl exec -n vault $vaultPod -- vault kv put kv/postgres `
+        host="postgresql.databases.svc.cluster.local" `
+        port="5432" `
+        user="postgres" `
+        password="postgres123" `
+        database="airflow"
 
     # Store Airflow connections
     kubectl exec -n vault $vaultPod -- vault kv put kv/airflow/connections/postgres_default `
@@ -120,14 +241,6 @@ function Initialize-Vault {
         schema="airflow" `
         login="postgres" `
         password="postgres123"
-
-    kubectl exec -n vault $vaultPod -- vault kv put kv/airflow/connections/clickhouse_default `
-        conn_type="http" `
-        host="clickhouse.databases.svc.cluster.local" `
-        port="8123" `
-        login="default" `
-        password="clickhouse123" `
-        schema="analytics"
 
     # Enable Kubernetes auth
     kubectl exec -n vault $vaultPod -- vault auth enable kubernetes 2>$null
@@ -141,16 +254,38 @@ function Install-Airflow {
     kubectl apply -f airflow/deployment.yaml
 
     Write-Host "Waiting for Airflow to be ready..."
-    kubectl wait --for=condition=ready pod -l component=webserver -n airflow --timeout=300s
+    kubectl wait --for=condition=ready pod -l component=webserver -n airflow --timeout=600s 2>$null
+    Start-Sleep -Seconds 10
 }
 
 function Copy-Dags {
     Write-Step "Copying DAGs to Airflow"
 
-    $schedulerPod = kubectl get pods -n airflow -l component=scheduler -o jsonpath='{.items[0].metadata.name}'
-    kubectl cp airflow/dags/test_postgres_dag.py airflow/${schedulerPod}:/opt/airflow/dags/
-    kubectl cp airflow/dags/test_clickhouse_dag.py airflow/${schedulerPod}:/opt/airflow/dags/
+    # Wait for scheduler pod to be ready
+    Write-Host "Waiting for scheduler pod..."
+    kubectl wait --for=condition=ready pod -l component=scheduler -n airflow --timeout=120s 2>$null
+    Start-Sleep -Seconds 5
 
+    $schedulerPod = kubectl get pods -n airflow -l component=scheduler -o jsonpath='{.items[0].metadata.name}' 2>$null
+    
+    if (-not $schedulerPod) {
+        Write-Host "Scheduler pod not found. Waiting longer..." -ForegroundColor Yellow
+        Start-Sleep -Seconds 10
+        $schedulerPod = kubectl get pods -n airflow -l component=scheduler -o jsonpath='{.items[0].metadata.name}'
+    }
+
+    Write-Host "Copying DAGs to pod: $schedulerPod" -ForegroundColor Yellow
+    
+    Get-ChildItem airflow/dags/*.py | ForEach-Object {
+        $fileName = $_.Name
+        $fileContent = Get-Content $_.FullName -Raw
+        Write-Host "Copying $fileName"
+        
+        # Use kubectl exec with cat to write the file
+        $encodedContent = [System.Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($fileContent))
+        kubectl exec -n airflow $schedulerPod -- bash -c "echo '$encodedContent' | base64 -d > /opt/airflow/dags/$fileName"
+    }
+    
     Write-Host "DAGs copied successfully" -ForegroundColor Green
 }
 
